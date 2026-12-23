@@ -23,6 +23,11 @@ BUFFER_NM = 60  # About 8 minutes of flight at 450 kt.
 # Controllers have no position in the feed, so they are matched by callsign.
 CONTROLLER_PREFIXES = ("CZQM,CZQX,CYHZ,CYQM,CYFC,CYSJ,CYYG,CYQY,CYZX,CYAW,"
                        "CYYT,CYQX,CYDF,CYJT,CYAY,CYYR,CYWK,CYZV")
+# Centres and flight service stations in and around the area, by their VAT-Spy callsign prefixes:
+# Moncton, Gander, Montreal, Gander and Shanwick Oceanic, Boston, New York.
+CENTRE_PREFIXES = {"CZQM", "MCN", "CZQX", "GAND", "YQX", "CZUL", "MTL", "CZQO", "GAN", "NAT",
+                   "EGGX", "BOS", "NY"}
+CENTRE_FACILITIES = {1, 6}  # FSS and CTR
 GRACE_SECONDS = 90  # How long a pilot may be missing from the feed before the visit ends.
 
 log = logging.getLogger("traffic_logger")
@@ -69,6 +74,33 @@ CREATE TABLE IF NOT EXISTS controllers (
     last_seen_at INTEGER NOT NULL,
     PRIMARY KEY (cid, callsign, logon_time)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS atis (  -- one row per version of each ATIS
+    callsign TEXT NOT NULL,
+    cid INTEGER NOT NULL,
+    logon_time TEXT NOT NULL,
+    frequency TEXT,
+    code TEXT,
+    text TEXT NOT NULL,
+    first_seen_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    PRIMARY KEY (callsign, first_seen_at)
+);
+CREATE TABLE IF NOT EXISTS prefiles (  -- plans filed before connecting
+    cid INTEGER NOT NULL,
+    callsign TEXT NOT NULL,
+    filed_at INTEGER NOT NULL,
+    aircraft TEXT,
+    departure TEXT,
+    arrival TEXT,
+    flight_rules TEXT,
+    filed_altitude TEXT,
+    deptime TEXT,
+    enroute_time TEXT,
+    route TEXT,
+    first_seen_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    PRIMARY KEY (cid, callsign, filed_at)
+);
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 """
 
@@ -174,7 +206,26 @@ def epoch(text):
     return int(datetime.fromisoformat(text[:19]).replace(tzinfo=timezone.utc).timestamp())
 
 
-def record(db, area, snapshot, controller_prefixes=()):
+def _record_atis(db, atis, now):
+    """Store the ATIS if it differs from the station's latest one, else extend that one."""
+    text = " ".join(atis.get("text_atis") or [])
+    if not text:
+        return
+    new = (atis["cid"], atis["logon_time"], atis["frequency"], atis.get("atis_code"), text)
+    old = db.execute("SELECT first_seen_at, cid, logon_time, frequency, code, text FROM atis "
+                     "WHERE callsign = ? ORDER BY first_seen_at DESC LIMIT 1",
+                     (atis["callsign"],)).fetchone()
+    if old is not None and tuple(old)[1:] == new:
+        db.execute("UPDATE atis SET last_seen_at = ? WHERE callsign = ? AND first_seen_at = ?",
+                   (now, atis["callsign"], old["first_seen_at"]))
+    else:
+        # OR REPLACE: the feed can briefly list one callsign twice.
+        db.execute("INSERT OR REPLACE INTO atis (callsign, cid, logon_time, frequency, code, text, "
+                   "first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                   (atis["callsign"], *new, now, now))
+
+
+def record(db, area, snapshot, controller_prefixes=(), centre_prefixes=()):
     """Store one snapshot in one transaction.
 
     Returns (logged, in_buffer, entered, exited) counts, or None if it isn't newer than the last one.
@@ -229,13 +280,30 @@ def record(db, area, snapshot, controller_prefixes=()):
                         p.get("groundspeed"), p.get("heading"), p.get("transponder"), key in buffered))
 
         for c in snapshot["controllers"] + snapshot["atis"]:
+            prefix = c["callsign"].split("_")[0]
             # Facility 0 is an observer.
-            if c["facility"] and c["callsign"].split("_")[0] in controller_prefixes:
+            if (c["facility"] and prefix in controller_prefixes
+                    or c["facility"] in CENTRE_FACILITIES and prefix in centre_prefixes):
                 db.execute(
                     "INSERT INTO controllers VALUES (?, ?, ?, ?, ?, ?) "
                     "ON CONFLICT DO UPDATE SET frequency = excluded.frequency, "
                     "last_seen_at = excluded.last_seen_at",
                     (c["cid"], c["callsign"], c["logon_time"], c["frequency"], now, now))
+        for a in snapshot["atis"]:
+            if a["callsign"].split("_")[0] in controller_prefixes:
+                _record_atis(db, a, now)
+        for p in snapshot.get("prefiles", ()):
+            plan = p.get("flight_plan") or {}
+            if (plan.get("departure") in controller_prefixes
+                    or plan.get("arrival") in controller_prefixes):
+                db.execute(
+                    "INSERT INTO prefiles VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT (cid, callsign, filed_at) DO UPDATE "
+                    "SET last_seen_at = excluded.last_seen_at",
+                    (p["cid"], p["callsign"], epoch(p["last_updated"]), plan.get("aircraft_short"),
+                     plan.get("departure"), plan.get("arrival"), plan.get("flight_rules"),
+                     plan.get("altitude"), plan.get("deptime"), plan.get("enroute_time"),
+                     plan.get("route"), now, now))
         db.execute("INSERT OR REPLACE INTO state VALUES ('last_snapshot', ?)", (now,))
     return len(inside), len(buffered), entered, exited
 
@@ -252,7 +320,7 @@ def fetch():
     return json.loads(body)
 
 
-def run(db, area, controller_prefixes):
+def run(db, area, controller_prefixes, centre_prefixes):
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
@@ -262,7 +330,7 @@ def run(db, area, controller_prefixes):
         started = time.monotonic()
         delay = POLL_SECONDS
         try:
-            result = record(db, area, fetch(), controller_prefixes)
+            result = record(db, area, fetch(), controller_prefixes, centre_prefixes)
             failures = 0
             if result:
                 log.info("%d aircraft (%d in buffer), %d entered, %d exited", *result)
@@ -295,6 +363,13 @@ EXPORTS = {
     "controllers": f"""SELECT cid, callsign, frequency, {_utc('first_seen_at')} AS first_seen_at,
         {_utc('last_seen_at')} AS last_seen_at
         FROM controllers ORDER BY controllers.first_seen_at, callsign""",
+    "atis": f"""SELECT callsign, cid, frequency, code, {_utc('first_seen_at')} AS first_seen_at,
+        {_utc('last_seen_at')} AS last_seen_at, text
+        FROM atis ORDER BY atis.first_seen_at, callsign""",
+    "prefiles": f"""SELECT cid, callsign, aircraft, departure, arrival, flight_rules,
+        filed_altitude, deptime, enroute_time, route, {_utc('filed_at')} AS filed_at,
+        {_utc('first_seen_at')} AS first_seen_at, {_utc('last_seen_at')} AS last_seen_at
+        FROM prefiles ORDER BY prefiles.first_seen_at, callsign""",
 }
 
 
@@ -316,7 +391,10 @@ def main():
     p.add_argument("--buffer-nm", type=float, default=BUFFER_NM,
                    help="also log this far outside the polygon (default: %(default)s; 0 = off)")
     p.add_argument("--controllers", default=CONTROLLER_PREFIXES, metavar="PREFIXES",
-                   help="comma-separated callsign prefixes to log (default: %(default)s)")
+                   help="comma-separated callsign prefixes to log; also the airports whose "
+                        "prefiled plans are logged (default: %(default)s)")
+    p.add_argument("--centres", default=",".join(sorted(CENTRE_PREFIXES)), metavar="PREFIXES",
+                   help="prefixes to log only as a centre or FSS (default: %(default)s)")
     p = commands.add_parser("export", help="write logged data to a CSV file")
     p.add_argument("table", choices=EXPORTS)
     p.add_argument("output")
@@ -328,7 +406,8 @@ def main():
             area = load_area(args.polygon, args.buffer_nm)
         except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as e:
             sys.exit(f"Can't use polygon {args.polygon}: {e}")
-        run(open_db(args.db), area, set(args.controllers.upper().split(",")))
+        run(open_db(args.db), area, set(args.controllers.upper().split(",")),
+            set(args.centres.upper().split(",")))
     else:
         export(open_db(args.db), args.table, args.output)
 

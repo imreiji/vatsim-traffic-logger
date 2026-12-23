@@ -127,6 +127,41 @@ class RecordTest(unittest.TestCase):
         self.rec(30, pilot())
         self.assertEqual(self.visits()[0]["departure"], "CYHZ")
 
+    def test_atis_versions(self):
+        for t, code, text in ((0, "A", ["RWY", "23"]), (15, "A", ["RWY", "23"]), (30, "B", ["RWY 14"]),
+                              (45, None, None), (60, "B", ["RWY 14"])):
+            s = snap(t)
+            s["atis"] = [{"cid": 9, "callsign": c, "logon_time": "", "frequency": "121.000",
+                          "facility": 4, "atis_code": code, "text_atis": text}
+                         for c in ("CYHZ_ATIS", "CYYZ_ATIS")]
+            record(self.db, self.area, s, {"CYHZ"})
+        rows = self.db.execute("SELECT callsign, code, text, last_seen_at - first_seen_at FROM atis "
+                               "ORDER BY first_seen_at").fetchall()
+        self.assertEqual([tuple(r) for r in rows],
+                         [("CYHZ_ATIS", "A", "RWY 23", 15), ("CYHZ_ATIS", "B", "RWY 14", 30)])
+
+    def test_centres_logged_only_as_centres(self):
+        s = snap(0)
+        s["controllers"] = [{"cid": 9, "callsign": c, "logon_time": "", "frequency": "", "facility": f}
+                            for c, f in (("BOS_CTR", 6), ("BOS_TWR", 4), ("NAT_FSS", 1), ("BOS_OBS", 0))]
+        record(self.db, self.area, s, {"CYHZ"}, {"BOS", "NAT"})
+        rows = self.db.execute("SELECT callsign FROM controllers ORDER BY callsign").fetchall()
+        self.assertEqual([r[0] for r in rows], ["BOS_CTR", "NAT_FSS"])
+
+    def test_prefiles_for_area_airports(self):
+        def prefile(cid, departure, arrival, filed):
+            return {"cid": cid, "callsign": f"TEST{cid}", "last_updated": f"2026-01-01T00:00:{filed}Z",
+                    "flight_plan": {"departure": departure, "arrival": arrival}}
+        for t, filed in ((0, "00"), (15, "00"), (30, "20")):
+            s = snap(t)
+            s["prefiles"] = [prefile(1, "CYHZ", "KBOS", filed), prefile(2, "EGLL", "CYHZ", "00"),
+                             prefile(3, "KBOS", "KJFK", "00"),
+                             {**prefile(4, "", "", "00"), "flight_plan": None}]
+            record(self.db, self.area, s, {"CYHZ"})
+        rows = self.db.execute("SELECT cid, last_seen_at - first_seen_at FROM prefiles "
+                               "ORDER BY cid, filed_at").fetchall()
+        self.assertEqual([tuple(r) for r in rows], [(1, 15), (1, 0), (2, 30)])
+
 
 if __name__ == "__main__":
     unittest.main()

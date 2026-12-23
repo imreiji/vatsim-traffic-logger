@@ -35,6 +35,10 @@ class ApiTest(unittest.TestCase):
                     [(i, T0 + start + n, T0 + start + n) for n in range(count)])
             cls.db.execute("INSERT INTO controllers VALUES (9, 'CYHZ_TWR', '', '118.4', ?, ?)",
                            (T0, T0 + 50))
+            cls.db.execute("INSERT INTO atis VALUES ('CYHZ_ATIS', 9, '', '121.0', 'A', 'RWY 23', ?, ?)",
+                           (T0, T0 + 50))
+            cls.db.execute("INSERT INTO prefiles (cid, callsign, filed_at, arrival, first_seen_at, last_seen_at)"
+                           " VALUES (7, 'ACA7', ?, 'CYHZ', ?, ?)", (T0 - 60, T0, T0 + 50))
         cls.server = make_server("127.0.0.1", 0, path, TOKEN)
         thread = threading.Thread(target=cls.server.serve_forever)
         thread.start()
@@ -77,6 +81,13 @@ class ApiTest(unittest.TestCase):
             self.assertEqual([r["id"] for r in self.rows("visits", **params)], [2], params)
         self.assertEqual(self.rows("visits", callsign="JZA"), [])
         self.assertEqual(len(self.rows("controllers", callsign="CYHZ*", to=T0 + 1)), 1)
+
+    def test_atis_and_prefiles(self):
+        self.assertEqual([r["code"] for r in self.rows("atis", from_=T0 + 20, to=T0 + 30)], ["A"])
+        self.assertEqual(self.rows("atis", from_=T0 + 51), [])
+        self.assertEqual([r["callsign"] for r in self.rows("prefiles", airport="CYHZ")], ["ACA7"])
+        self.assertEqual(self.rows("prefiles", to=T0), [])
+        self.assertEqual(self.get("atis", airport="CYHZ")[0], 400)
 
     def test_csv(self):
         status, body = self.get("visits", callsign="ACA1")

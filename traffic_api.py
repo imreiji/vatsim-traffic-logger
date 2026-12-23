@@ -25,7 +25,7 @@ UNITS = {"m": 60, "h": 3600, "d": 86400}
 
 log = logging.getLogger("traffic_api")
 
-# Visits and controllers match if they overlap the period. In positions, the visit's own times
+# Rows match if they overlap the period. In positions, the visit's own times
 # are checked too, so that SQLite reads only the relevant visits instead of the whole table.
 TABLES = {
     "visits": (
@@ -44,6 +44,16 @@ TABLES = {
     "controllers": (
         f"""SELECT cid, callsign, frequency, {_utc('v.first_seen_at')} AS first_seen_at,
         {_utc('v.last_seen_at')} AS last_seen_at FROM controllers v""",
+        ["v.last_seen_at >= :start", "v.first_seen_at < :end"], "v.first_seen_at, v.callsign"),
+    "atis": (
+        f"""SELECT callsign, cid, frequency, code, {_utc('v.first_seen_at')} AS first_seen_at,
+        {_utc('v.last_seen_at')} AS last_seen_at, text FROM atis v""",
+        ["v.last_seen_at >= :start", "v.first_seen_at < :end"], "v.first_seen_at, v.callsign"),
+    "prefiles": (
+        f"""SELECT cid, callsign, aircraft, departure, arrival, flight_rules, filed_altitude,
+        deptime, enroute_time, route, {_utc('v.filed_at')} AS filed_at,
+        {_utc('v.first_seen_at')} AS first_seen_at, {_utc('v.last_seen_at')} AS last_seen_at
+        FROM prefiles v""",
         ["v.last_seen_at >= :start", "v.first_seen_at < :end"], "v.first_seen_at, v.callsign"),
 }
 FILTERS = {
@@ -95,7 +105,7 @@ def build_query(table, params, now):
         raise ValueError("limit must be a whole number")
 
     for name, value in params.items():
-        if name not in FILTERS or (name == "airport" and table == "controllers"):
+        if name not in FILTERS or (name == "airport" and table in ("controllers", "atis")):
             raise ValueError(f"unknown parameter {name!r} for {table}")
         if name == "cid":
             if not re.fullmatch(r"[0-9]{1,12}", value):
@@ -160,7 +170,7 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         table = url.path.strip("/")
         if table not in TABLES:
-            return self.reply(404, {"error": "use /visits, /positions or /controllers"})
+            return self.reply(404, {"error": "use one of: /" + ", /".join(TABLES)})
         try:
             params = parse_qs(url.query, keep_blank_values=True, max_num_fields=20)
             if any(len(v) > 1 for v in params.values()):
