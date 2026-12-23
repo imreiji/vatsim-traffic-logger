@@ -1,0 +1,20 @@
+[Unit]
+Description=VATSIM traffic logger download API
+After=network-online.target vatsim-traffic-logger.service
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/vatsim-traffic-logger
+ExecStart=/usr/bin/python3 traffic_api.py --db /var/lib/vatsim-traffic-logger/traffic.db $API_ARGS
+LoadCredential=token:/etc/vatsim-traffic-api.token
+DynamicUser=yes
+# The logger's user, so that both services can use its state directory.
+User=vatsim-traffic-logger
+StateDirectory=vatsim-traffic-logger
+ProtectHome=yes
+MemoryMax=150M
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target
