@@ -18,14 +18,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from traffic_logger import _utc
+from traffic_logger import PLAN_FIELDS, _utc
 
 BATCH_ROWS = 1000
 UNITS = {"m": 60, "h": 3600, "d": 86400}
 
 log = logging.getLogger("traffic_api")
 
-# Rows match if they overlap the period. In positions, the visit's own times
+# Rows match if they overlap the period. Flight plans are all versions seen before the period's
+# end, for visits that overlap it. In positions, the visit's own times
 # are checked too, so that SQLite reads only the relevant visits instead of the whole table.
 TABLES = {
     "visits": (
@@ -49,6 +50,11 @@ TABLES = {
         f"""SELECT callsign, cid, frequency, code, {_utc('v.first_seen_at')} AS first_seen_at,
         {_utc('v.last_seen_at')} AS last_seen_at, text FROM atis v""",
         ["v.last_seen_at >= :start", "v.first_seen_at < :end"], "v.first_seen_at, v.callsign"),
+    "flight_plans": (
+        f"""SELECT visit_id, cid, callsign, {_utc('p.at')} AS at,
+        {', '.join('p.' + field for field in PLAN_FIELDS)}
+        FROM visits v CROSS JOIN flight_plans p ON p.visit_id = v.id""",
+        ["v.last_seen_at >= :start", "v.entered_at < :end", "p.at < :end"], "v.id, p.at"),
     "prefiles": (
         f"""SELECT cid, callsign, aircraft, departure, arrival, flight_rules, filed_altitude,
         deptime, enroute_time, route, {_utc('v.filed_at')} AS filed_at,

@@ -9,6 +9,7 @@ Needs Python 3.9+ and nothing else.
     python3 traffic_logger.py export controllers controllers.csv
     python3 traffic_logger.py export atis atis.csv
     python3 traffic_logger.py export prefiles prefiles.csv
+    python3 traffic_logger.py export flight_plans flight_plans.csv
 
 By default it covers Moncton (CZQM) and Gander domestic (CZQX) plus 60 NM around them.
 
@@ -26,6 +27,7 @@ Draw your own area at https://geojson.io and save it as GeoJSON. Coordinates are
 - `controllers`: positions and ATIS online, matched by callsign prefix, plus the centres in and
   around the area (`--centres`).
 - `atis`: each version of each ATIS, with its letter, text and when it was online.
+- `flight_plans`: each version of each visit's flight plan, including times and remarks.
 - `prefiles`: plans filed before connecting, to or from the airports in `--controllers`.
 
 Times in the database are Unix seconds, UTC. CSV exports use ISO 8601. Nothing is deleted
@@ -48,11 +50,12 @@ The database is `/var/lib/vatsim-traffic-logger/traffic.db`.
     curl -OJ -H "Authorization: Bearer $TOKEN" "https://example.com/visits?last=24h"
     curl -OJ -H "Authorization: Bearer $TOKEN" "https://example.com/positions?from=2026-12-23T18:00Z&to=2026-12-23T21:00Z&callsign=JZA*&format=json"
 
-Paths are `/visits`, `/positions`, `/controllers`, `/atis` and `/prefiles`. All parameters are optional:
+Paths are `/visits`, `/positions`, `/controllers`, `/atis`,
+`/prefiles` and `/flight_plans`. All parameters are optional:
 
 - `from`, `to`: a date, an ISO 8601 time or Unix seconds, in UTC unless there is an offset. `to` is
   exclusive, so `from=2026-12-23&to=2026-12-24` is one day. Everything that
-  overlaps the period is included.
+  overlaps the period is included; for flight plans, that means their visit.
 - `last`: instead of `from` and `to`, such as `90m`, `24h` or `7d`.
 - `callsign`: exact, or a prefix such as `JZA*`. `cid`: exact.
 - `airport`: departure or arrival (not for `/controllers` or `/atis`).

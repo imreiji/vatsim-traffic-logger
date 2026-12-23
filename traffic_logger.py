@@ -85,6 +85,23 @@ CREATE TABLE IF NOT EXISTS atis (  -- one row per version of each ATIS
     last_seen_at INTEGER NOT NULL,
     PRIMARY KEY (callsign, first_seen_at)
 );
+CREATE TABLE IF NOT EXISTS flight_plans (  -- one row per version of each visit's flight plan
+    visit_id INTEGER NOT NULL REFERENCES visits (id),
+    at INTEGER NOT NULL,  -- when this version was first seen
+    flight_rules TEXT,
+    aircraft TEXT,
+    departure TEXT,
+    arrival TEXT,
+    alternate TEXT,
+    deptime TEXT,
+    enroute_time TEXT,
+    fuel_time TEXT,
+    cruise_tas TEXT,
+    altitude TEXT,
+    route TEXT,
+    remarks TEXT,
+    PRIMARY KEY (visit_id, at)
+);
 CREATE TABLE IF NOT EXISTS prefiles (  -- plans filed before connecting
     cid INTEGER NOT NULL,
     callsign TEXT NOT NULL,
@@ -103,6 +120,11 @@ CREATE TABLE IF NOT EXISTS prefiles (  -- plans filed before connecting
 );
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 """
+
+
+# The assigned squawk is left out: it changes often, and positions has the actual one.
+PLAN_FIELDS = ("flight_rules", "aircraft", "departure", "arrival", "alternate", "deptime",
+               "enroute_time", "fuel_time", "cruise_tas", "altitude", "route", "remarks")
 
 
 # --- Polygon ---------------------------------------------------------------
@@ -206,6 +228,16 @@ def epoch(text):
     return int(datetime.fromisoformat(text[:19]).replace(tzinfo=timezone.utc).timestamp())
 
 
+def _record_plan(db, visit_id, plan, now):
+    """Store the flight plan if it differs from the visit's latest one."""
+    new = tuple(plan.get(field) for field in PLAN_FIELDS)
+    old = db.execute(f"SELECT {', '.join(PLAN_FIELDS)} FROM flight_plans WHERE visit_id = ? "
+                     "ORDER BY at DESC LIMIT 1", (visit_id,)).fetchone()
+    if old is None or tuple(old) != new:
+        db.execute(f"INSERT INTO flight_plans (visit_id, at, {', '.join(PLAN_FIELDS)}) "
+                   f"VALUES ({', '.join('?' * (len(new) + 2))})", (visit_id, now, *new))
+
+
 def _record_atis(db, atis, now):
     """Store the ATIS if it differs from the station's latest one, else extend that one."""
     text = " ".join(atis.get("text_atis") or [])
@@ -275,6 +307,7 @@ def record(db, area, snapshot, controller_prefixes=(), centre_prefixes=()):
                     "filed_altitude = ?, route = ? WHERE id = ?",
                     (plan.get("aircraft_short"), plan.get("departure"), plan.get("arrival"),
                      plan.get("flight_rules"), plan.get("altitude"), plan.get("route"), visit_id))
+                _record_plan(db, visit_id, plan, now)
             db.execute("INSERT INTO positions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                        (visit_id, now, epoch(p["last_updated"]), p["latitude"], p["longitude"], p.get("altitude"),
                         p.get("groundspeed"), p.get("heading"), p.get("transponder"), key in buffered))
@@ -366,6 +399,9 @@ EXPORTS = {
     "atis": f"""SELECT callsign, cid, frequency, code, {_utc('first_seen_at')} AS first_seen_at,
         {_utc('last_seen_at')} AS last_seen_at, text
         FROM atis ORDER BY atis.first_seen_at, callsign""",
+    "flight_plans": f"""SELECT visit_id, cid, callsign, {_utc('at')} AS at,
+        {', '.join('p.' + field for field in PLAN_FIELDS)}
+        FROM flight_plans p JOIN visits ON visits.id = visit_id ORDER BY visit_id, p.at""",
     "prefiles": f"""SELECT cid, callsign, aircraft, departure, arrival, flight_rules,
         filed_altitude, deptime, enroute_time, route, {_utc('filed_at')} AS filed_at,
         {_utc('first_seen_at')} AS first_seen_at, {_utc('last_seen_at')} AS last_seen_at

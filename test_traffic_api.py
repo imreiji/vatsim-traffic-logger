@@ -39,6 +39,8 @@ class ApiTest(unittest.TestCase):
                            (T0, T0 + 50))
             cls.db.execute("INSERT INTO prefiles (cid, callsign, filed_at, arrival, first_seen_at, last_seen_at)"
                            " VALUES (7, 'ACA7', ?, 'CYHZ', ?, ?)", (T0 - 60, T0, T0 + 50))
+            cls.db.executemany("INSERT INTO flight_plans (visit_id, at, route) VALUES (?, ?, ?)",
+                               [(1, T0, "A"), (1, T0 + 5, "B"), (2, T0 + 1000, "C")])
         cls.server = make_server("127.0.0.1", 0, path, TOKEN)
         thread = threading.Thread(target=cls.server.serve_forever)
         thread.start()
@@ -88,6 +90,12 @@ class ApiTest(unittest.TestCase):
         self.assertEqual([r["callsign"] for r in self.rows("prefiles", airport="CYHZ")], ["ACA7"])
         self.assertEqual(self.rows("prefiles", to=T0), [])
         self.assertEqual(self.get("atis", airport="CYHZ")[0], 400)
+
+    def test_flight_plans(self):
+        routes = lambda **p: [r["route"] for r in self.rows("flight_plans", **p)]
+        self.assertEqual(routes(from_=T0 + 8, to=T0 + 100), ["A", "B"])
+        self.assertEqual(routes(to=T0 + 5), ["A"])
+        self.assertEqual(routes(airport="CYYT"), ["C"])
 
     def test_csv(self):
         status, body = self.get("visits", callsign="ACA1")

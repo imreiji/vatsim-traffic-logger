@@ -127,6 +127,15 @@ class RecordTest(unittest.TestCase):
         self.rec(30, pilot())
         self.assertEqual(self.visits()[0]["departure"], "CYHZ")
 
+    def test_flight_plan_versions(self):
+        first = {"departure": "CYHZ", "route": "A", "deptime": "1200"}
+        for t, plan in ((0, first), (15, {**first, "assigned_transponder": "1234"}),
+                        (30, {**first, "route": "B"}), (45, None), (60, first)):
+            self.rec(t, pilot(plan=plan))
+        rows = self.db.execute("SELECT at, route, deptime FROM flight_plans ORDER BY at").fetchall()
+        self.assertEqual([(r[0] - 1_800_000_000, *r[1:]) for r in rows],
+                         [(0, "A", "1200"), (30, "B", "1200"), (60, "A", "1200")])
+
     def test_atis_versions(self):
         for t, code, text in ((0, "A", ["RWY", "23"]), (15, "A", ["RWY", "23"]), (30, "B", ["RWY 14"]),
                               (45, None, None), (60, "B", ["RWY 14"])):
