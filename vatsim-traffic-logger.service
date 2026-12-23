@@ -1,0 +1,16 @@
+[Unit]
+Description=VATSIM traffic logger
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+WorkingDirectory=/opt/vatsim-traffic-logger
+ExecStart=/usr/bin/python3 traffic_logger.py --db /var/lib/vatsim-traffic-logger/traffic.db run
+DynamicUser=yes
+StateDirectory=vatsim-traffic-logger
+ProtectHome=yes
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target
